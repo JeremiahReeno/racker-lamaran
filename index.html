@@ -41,10 +41,14 @@
     <input id="cari" type="search" placeholder="Cari perusahaan atau posisi" aria-label="Cari">
     <select id="filter" aria-label="Filter status"></select>
   </div>
+  <div class="row" id="akun" hidden style="margin-top:8px">
+    <button id="masuk">Masuk dengan Google</button>
+    <span class="muted" id="sinkron" role="status"></span>
+  </div>
   <div id="daftar"></div>
 
   <div class="backup">
-    <p class="muted">Data tersimpan di browser ini saja. Unduh cadangan secara berkala, dan pakai "Impor" untuk memindahkannya ke perangkat lain.</p>
+    <p class="muted">Tanpa masuk akun, data tersimpan di browser ini saja. Unduh cadangan secara berkala.</p>
     <div class="row">
       <button id="ekspor">Unduh cadangan</button>
       <button id="impor">Impor cadangan</button>
@@ -66,6 +70,18 @@
 </dialog>
 
 <script>
+// Isi dari Firebase Console > Project settings > Your apps. Kosong = sinkron mati.
+// apiKey web memang boleh publik; data dilindungi oleh Firestore Rules.
+const FIREBASE_CONFIG = {
+  apiKey: 'AIzaSyDSXQp3WA0w5pjbjfReWh8ZpuDoh78VBUw',
+  authDomain: 'tracker-lamaran-c83a2.firebaseapp.com',
+  projectId: 'tracker-lamaran-c83a2',
+  storageBucket: 'tracker-lamaran-c83a2.firebasestorage.app',
+  messagingSenderId: '1092635333436',
+  appId: '1:1092635333436:web:8a3870fd90183b278d8439'
+};
+const FIREBASE_BASE = 'https://www.gstatic.com/firebasejs/12.6.0';
+
 const KEY = 'lamaran-v1';
 const STATUS = ['Belum Dilamar','Sedang Dilamar','Seleksi / Tes','Interview HR','Interview User','Menunggu Hasil','Offering','Diterima','Ditolak','Ditarik / Batal'];
 const SELESAI = ['Diterima','Ditolak','Ditarik / Batal'];
@@ -83,9 +99,98 @@ try { data = JSON.parse(localStorage.getItem(KEY)) || []; } catch { alert('Data 
 let editId = null;
 
 function simpan() {
+  catatTertunda();
   try { localStorage.setItem(KEY, JSON.stringify(data)); }
   catch { alert('Gagal menyimpan. Unduh cadangan sekarang.'); }
   render();
+  kirim();
+}
+
+// --- Sinkron ---
+// Satu dokumen per lamaran di users/{uid}/lamaran, supaya ubahan di dua perangkat tidak saling menimpa.
+const TAUT = 'lamaran-uid';   // akun yang tertaut di perangkat ini
+const TUNDA = 'lamaran-tunda'; // ubahan yang dibuat sebelum sinkron tersambung
+let awan = null;               // Map id -> JSON isi online; null = belum tersambung
+let tulis = null;
+
+const baca = (k, kosong) => { try { return JSON.parse(localStorage.getItem(k)) || kosong; } catch { return kosong; } };
+const teks = x => JSON.stringify(Object.keys(x).sort().map(k => [k, x[k]]));
+const status = t => { $('sinkron').textContent = t; };
+
+function catatTertunda() {
+  if (awan || !localStorage.getItem(TAUT)) return;
+  const lama = new Map(baca(KEY, []).map(x => [x.id, teks(x)]));
+  const tunda = baca(TUNDA, {});
+  for (const x of data) { if (lama.get(x.id) !== teks(x)) tunda[x.id] = x; lama.delete(x.id); }
+  for (const id of lama.keys()) tunda[id] = null;
+  localStorage.setItem(TUNDA, JSON.stringify(tunda));
+}
+
+// Kirim hanya yang berubah dibanding isi online
+function kirim() {
+  if (!awan) return;
+  const sisa = new Set(awan.keys());
+  for (const x of data) {
+    sisa.delete(x.id);
+    if (awan.get(x.id) !== teks(x)) { awan.set(x.id, teks(x)); tulis(x.id, x); }
+  }
+  for (const id of sisa) { awan.delete(id); tulis(id, null); }
+}
+
+async function mulaiSinkron() {
+  if (!FIREBASE_CONFIG) return;
+  $('akun').hidden = false;
+  status('Menyambung…');
+  const [app, auth, fs] = await Promise.all(['app','auth','firestore'].map(n => import(`${FIREBASE_BASE}/firebase-${n}.js`)));
+  const fb = app.initializeApp(FIREBASE_CONFIG);
+  const a = auth.getAuth(fb);
+  const db = fs.initializeFirestore(fb, {localCache: fs.persistentLocalCache({tabManager: fs.persistentMultipleTabManager()})});
+  let berhenti = null;
+
+  const gagal = e => { console.error(e); status('Sinkron gagal: ' + (e.code || e.message)); };
+  $('masuk').onclick = () => {
+    if (a.currentUser) {
+      localStorage.removeItem(TAUT);
+      localStorage.removeItem(TUNDA);
+      auth.signOut(a);
+    } else auth.signInWithPopup(a, new auth.GoogleAuthProvider()).catch(gagal);
+  };
+
+  auth.onAuthStateChanged(a, async user => {
+    if (berhenti) berhenti();
+    berhenti = awan = null;
+    $('masuk').textContent = user ? 'Keluar' : 'Masuk dengan Google';
+    if (!user) return status('Belum sinkron');
+    status('Menyambung…');
+    const col = fs.collection(db, 'users', user.uid, 'lamaran');
+    tulis = (id, x) => (x ? fs.setDoc(fs.doc(col, id), x) : fs.deleteDoc(fs.doc(col, id))).catch(gagal);
+
+    try {
+      // Pertama kali di perangkat ini: jangan timpa data tanpa bertanya
+      if (localStorage.getItem(TAUT) !== user.uid) {
+        localStorage.removeItem(TUNDA);
+        const online = new Map((await fs.getDocsFromServer(col)).docs.map(d => [d.id, teks(d.data())]));
+        const beda = data.some(x => online.get(x.id) !== teks(x));
+        if (online.size && beda && !confirm(`Akun ini sudah punya ${online.size} lamaran online. Data di perangkat ini (${data.length}) akan diganti. Lanjut?\n\nPilih Batal untuk keluar dulu dan unduh cadangan.`)) return auth.signOut(a);
+        if (!online.size) await Promise.all(data.map(x => fs.setDoc(fs.doc(col, x.id), x)));
+        localStorage.setItem(TAUT, user.uid);
+      }
+    } catch (e) { return gagal(e); }
+
+    berhenti = fs.onSnapshot(col, {includeMetadataChanges: true}, snap => {
+      // Cache kosong saat offline bukan berarti data online kosong
+      if (!awan && snap.empty && snap.metadata.fromCache) return status('Offline, menunggu koneksi');
+      awan = new Map(snap.docs.map(d => [d.id, teks(d.data())]));
+      const isi = new Map(snap.docs.map(d => [d.id, d.data()]));
+      for (const [id, x] of Object.entries(baca(TUNDA, {}))) x ? isi.set(id, x) : isi.delete(id);
+      localStorage.removeItem(TUNDA);
+      data = [...isi.values()];
+      localStorage.setItem(KEY, JSON.stringify(data));
+      render();
+      kirim();
+      status(snap.metadata.hasPendingWrites || snap.metadata.fromCache ? 'Menunggu koneksi…' : `Tersinkron (${user.email})`);
+    }, gagal);
+  });
 }
 
 // Selisih hari kalender dari hari ini (waktu lokal)
@@ -206,6 +311,7 @@ $('file').onchange = async e => {
   } catch { alert('File tidak dikenali. Pilih file cadangan .json dari aplikasi ini.'); }
 };
 render();
+mulaiSinkron().catch(e => { console.error(e); status('Sinkron tidak tersambung. Data tetap tersimpan di perangkat ini.'); });
 </script>
 </body>
 </html>
