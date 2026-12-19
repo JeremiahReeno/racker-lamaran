@@ -1,0 +1,211 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Tracker Lamaran Kerja</title>
+<style>
+  :root { color-scheme: light dark; --bg:#f6f6f3; --card:#fff; --text:#1c1d1a; --muted:#5f615a; --line:#dcddd5; --accent:#1f6f50; --on-accent:#fff; --warn:#8a5300; --bad:#b3261e; }
+  @media (prefers-color-scheme: dark) { :root { --bg:#151613; --card:#1f201c; --text:#ecede6; --muted:#a9aba1; --line:#383a33; --accent:#6fcf9f; --on-accent:#0d1f16; --warn:#f0b35a; --bad:#ff8a80; } }
+  * { box-sizing: border-box; }
+  body { margin:0; font:16px/1.5 system-ui, sans-serif; background:var(--bg); color:var(--text); }
+  main { max-width:760px; margin:0 auto; padding:16px; }
+  h1 { font-size:1.4rem; margin:8px 0; }
+  button, input, select, textarea { font:inherit; color:inherit; background:var(--card); border:1px solid var(--line); border-radius:8px; padding:8px 12px; min-height:42px; }
+  button, .btn { cursor:pointer; }
+  button.primary { background:var(--accent); color:var(--on-accent); border-color:var(--accent); font-weight:600; }
+  button.danger { color:var(--bad); }
+  :focus-visible { outline:3px solid var(--accent); outline-offset:2px; }
+  .row { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
+  .stats { color:var(--muted); margin:0 0 12px; }
+  #cari { flex:1; min-width:180px; }
+  .card { background:var(--card); border:1px solid var(--line); border-radius:10px; padding:12px 14px; margin-top:10px; overflow-wrap:anywhere; }
+  .card h2 { font-size:1.05rem; margin:0; }
+  .card p { margin:4px 0; }
+  .muted { color:var(--muted); font-size:.9rem; }
+  .due { font-weight:600; color:var(--warn); }
+  .late { font-weight:600; color:var(--bad); }
+  a { color:var(--accent); }
+  dialog { width:min(560px, 94vw); max-height:90vh; background:var(--card); color:var(--text); border:1px solid var(--line); border-radius:12px; padding:16px; }
+  dialog label { display:block; margin-bottom:8px; font-size:.9rem; }
+  dialog input, dialog select, dialog textarea { width:100%; display:block; }
+  .backup { margin-top:28px; border-top:1px solid var(--line); padding-top:12px; }
+</style>
+</head>
+<body>
+<main>
+  <h1>Tracker Lamaran Kerja</h1>
+  <p class="stats" id="stats"></p>
+  <div class="row">
+    <button class="primary" id="tambah">Tambah lamaran</button>
+    <input id="cari" type="search" placeholder="Cari perusahaan atau posisi" aria-label="Cari">
+    <select id="filter" aria-label="Filter status"></select>
+  </div>
+  <div id="daftar"></div>
+
+  <div class="backup">
+    <p class="muted">Data tersimpan di browser ini saja. Unduh cadangan secara berkala, dan pakai "Impor" untuk memindahkannya ke perangkat lain.</p>
+    <div class="row">
+      <button id="ekspor">Unduh cadangan</button>
+      <button id="impor">Impor cadangan</button>
+      <input id="file" type="file" accept=".json,application/json" hidden>
+    </div>
+  </div>
+</main>
+
+<dialog id="dlg" aria-labelledby="judul">
+  <form id="form" method="dialog">
+    <h2 id="judul">Lamaran</h2>
+    <div id="fields"></div>
+    <div class="row">
+      <button class="primary" value="simpan">Simpan</button>
+      <button type="button" id="batal">Batal</button>
+      <button type="button" class="danger" id="hapus">Hapus</button>
+    </div>
+  </form>
+</dialog>
+
+<script>
+const KEY = 'lamaran-v1';
+const STATUS = ['Belum Dilamar','Sedang Dilamar','Seleksi / Tes','Interview HR','Interview User','Menunggu Hasil','Offering','Diterima','Ditolak','Ditarik / Batal'];
+const SELESAI = ['Diterima','Ditolak','Ditarik / Batal'];
+const FIELDS = [
+  ['perusahaan','Perusahaan','text'], ['posisi','Posisi','text'], ['status','Status',STATUS],
+  ['prioritas','Prioritas',['Tinggi','Sedang','Rendah']], ['followup','Tanggal follow-up / jadwal','date'],
+  ['jam','Jam','time'], ['tglKirim','Tanggal kirim','date'], ['lokasi','Lokasi','text'], ['sumber','Sumber','text'],
+  ['gaji','Gaji','text'], ['kontak','Kontak HRD','text'], ['link','Link lowongan','url'], ['catatan','Catatan & next action','textarea']
+];
+
+const $ = id => document.getElementById(id);
+const el = (tag, text, cls) => { const e = document.createElement(tag); if (text) e.textContent = text; if (cls) e.className = cls; return e; };
+let data = [];
+try { data = JSON.parse(localStorage.getItem(KEY)) || []; } catch { alert('Data tersimpan rusak. Impor cadangan terakhir.'); }
+let editId = null;
+
+function simpan() {
+  try { localStorage.setItem(KEY, JSON.stringify(data)); }
+  catch { alert('Gagal menyimpan. Unduh cadangan sekarang.'); }
+  render();
+}
+
+// Selisih hari kalender dari hari ini (waktu lokal)
+function sisaHari(tgl) {
+  const [y,m,d] = tgl.split('-').map(Number);
+  const n = new Date();
+  return Math.round((Date.UTC(y,m-1,d) - Date.UTC(n.getFullYear(), n.getMonth(), n.getDate())) / 864e5);
+}
+const tglID = t => new Date(t + 'T00:00').toLocaleDateString('id-ID', {day:'numeric', month:'short', year:'numeric'});
+
+function render() {
+  const q = $('cari').value.toLowerCase(), f = $('filter').value;
+  const aktif = x => !SELESAI.includes(x.status);
+  const dekat = data.filter(x => aktif(x) && x.followup && sisaHari(x.followup) <= 3).length;
+  $('stats').textContent = `${data.length} lowongan · ${data.filter(x => x.status === 'Belum Dilamar').length} belum dilamar · ${dekat} jadwal dalam 3 hari atau terlewat`;
+
+  // Urutan: aktif dulu, lalu jadwal terdekat
+  const urut = x => (aktif(x) ? '0' : '1') + (x.followup || '9999');
+  const list = data
+    .filter(x => (!f || x.status === f) && `${x.perusahaan} ${x.posisi}`.toLowerCase().includes(q))
+    .sort((a,b) => urut(a).localeCompare(urut(b)));
+
+  const box = $('daftar');
+  box.replaceChildren();
+  if (!list.length) box.append(el('p', data.length ? 'Tidak ada yang cocok.' : 'Belum ada data. Tambah lamaran atau impor cadangan.', 'muted'));
+
+  for (const x of list) {
+    const c = el('article', '', 'card');
+    c.append(el('h2', x.perusahaan), el('p', x.posisi), el('p', [x.status, x.prioritas && 'Prioritas ' + x.prioritas, x.gaji].filter(Boolean).join(' · '), 'muted'));
+    if (x.followup) {
+      const s = sisaHari(x.followup);
+      const label = s < 0 ? `Terlewat ${-s} hari` : s === 0 ? 'Hari ini' : `${s} hari lagi`;
+      c.append(el('p', `${tglID(x.followup)}${x.jam ? ' ' + x.jam : ''} (${label})`, !aktif(x) ? 'muted' : s < 0 ? 'late' : s <= 3 ? 'due' : ''));
+    }
+    if (x.catatan) c.append(el('p', x.catatan, 'muted'));
+
+    const row = el('div', '', 'row');
+    const ubah = el('button', 'Ubah'); ubah.onclick = () => buka(x); row.append(ubah);
+    if (x.followup) { const k = el('button', 'Ingatkan di kalender'); k.onclick = () => ics(x); row.append(k); }
+    if (/^https?:\/\//i.test(x.link || '')) {
+      const a = el('a', 'Buka lowongan'); a.href = x.link; a.target = '_blank'; a.rel = 'noopener noreferrer'; row.append(a);
+    }
+    c.append(row);
+    box.append(c);
+  }
+}
+
+function buka(x) {
+  editId = x ? x.id : null;
+  $('judul').textContent = x ? 'Ubah lamaran' : 'Tambah lamaran';
+  $('hapus').hidden = !x;
+  for (const [k] of FIELDS) $('form').elements[k].value = x?.[k] ?? (k === 'status' ? STATUS[0] : k === 'prioritas' ? 'Sedang' : '');
+  $('dlg').showModal();
+}
+
+function unduh(nama, isi, tipe) {
+  const a = el('a');
+  a.href = URL.createObjectURL(new Blob([isi], {type:tipe}));
+  a.download = nama;
+  a.click();
+  setTimeout(() => URL.revokeObjectURL(a.href), 1000);
+}
+
+// File .ics dengan alarm H-1, dibuka oleh Google Calendar / kalender HP
+function ics(x) {
+  const esc = s => String(s || '').replace(/[\\;,]/g, '\\$&').replace(/\r?\n/g, '\\n');
+  const hari = x.followup.replaceAll('-', '');
+  const mulai = x.jam ? `DTSTART:${hari}T${x.jam.replace(':','')}00` : `DTSTART;VALUE=DATE:${hari}`;
+  const stempel = new Date().toISOString().replace(/[-:]|\.\d+/g, '');
+  unduh(`jadwal-${hari}.ics`, ['BEGIN:VCALENDAR','VERSION:2.0','PRODID:-//tracker-lamaran//ID','BEGIN:VEVENT',
+    `UID:${x.id}-${hari}@tracker-lamaran`, `DTSTAMP:${stempel}`, mulai,
+    `SUMMARY:${esc(x.status + ': ' + x.perusahaan)}`, `DESCRIPTION:${esc(x.catatan)}`, `LOCATION:${esc(x.lokasi)}`,
+    'BEGIN:VALARM','ACTION:DISPLAY','DESCRIPTION:Pengingat lamaran','TRIGGER:-P1D','END:VALARM',
+    'END:VEVENT','END:VCALENDAR'].join('\r\n'), 'text/calendar');
+}
+
+for (const [k, label, tipe] of FIELDS) {
+  const wrap = el('label', label);
+  let i;
+  if (Array.isArray(tipe)) { i = el('select'); tipe.forEach(o => i.append(new Option(o))); }
+  else if (tipe === 'textarea') { i = el('textarea'); i.rows = 4; }
+  else { i = el('input'); i.type = tipe; }
+  i.name = k;
+  i.required = k === 'perusahaan';
+  wrap.append(i);
+  $('fields').append(wrap);
+}
+$('filter').append(new Option('Semua status', ''), ...STATUS.map(s => new Option(s)));
+
+$('tambah').onclick = () => buka(null);
+$('batal').onclick = () => $('dlg').close();
+$('hapus').onclick = () => {
+  if (!confirm('Hapus lamaran ini? Tidak bisa dibatalkan.')) return;
+  data = data.filter(x => x.id !== editId);
+  $('dlg').close();
+  simpan();
+};
+$('form').onsubmit = () => {
+  const baru = Object.fromEntries(FIELDS.map(([k]) => [k, $('form').elements[k].value.trim()]));
+  if (editId) data = data.map(x => x.id === editId ? {...x, ...baru} : x);
+  else data.push({id: crypto.randomUUID(), ...baru});
+  simpan();
+};
+$('cari').oninput = render;
+$('filter').onchange = render;
+$('ekspor').onclick = () => unduh('cadangan-lamaran.json', JSON.stringify(data, null, 2), 'application/json');
+$('impor').onclick = () => $('file').click();
+$('file').onchange = async e => {
+  const f = e.target.files[0];
+  e.target.value = '';
+  if (!f) return;
+  try {
+    const isi = JSON.parse(await f.text());
+    if (!Array.isArray(isi) || !isi.every(x => x && typeof x.perusahaan === 'string')) throw 0;
+    if (data.length && !confirm(`Ganti ${data.length} data yang ada dengan ${isi.length} data dari file?`)) return;
+    data = isi.map(x => ({...x, id: x.id || crypto.randomUUID(), status: STATUS.includes(x.status) ? x.status : STATUS[0]}));
+    simpan();
+  } catch { alert('File tidak dikenali. Pilih file cadangan .json dari aplikasi ini.'); }
+};
+render();
+</script>
+</body>
+</html>
