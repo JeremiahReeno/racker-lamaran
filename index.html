@@ -44,6 +44,10 @@
   .row { display:flex; flex-wrap:wrap; gap:8px; align-items:center; }
 
   .toolbar { margin-top:16px; }
+  .grup { margin-top:10px; gap:6px; }
+  .grup button { min-height:36px; border-radius:99px; padding:4px 14px; font-size:.9rem; }
+  .grup button[aria-pressed="true"] { background:var(--text); color:var(--bg); border-color:var(--text); font-weight:600; }
+  .grup button .n { opacity:.7; margin-left:4px; font-variant-numeric:tabular-nums; }
   #cari { flex:1; min-width:180px; }
 
   #daftar { margin-top:16px; display:flex; flex-direction:column; gap:10px; }
@@ -115,7 +119,15 @@
     <button class="primary" id="tambah">Tambah lamaran</button>
     <input id="cari" type="search" placeholder="Cari perusahaan atau posisi" aria-label="Cari">
     <select id="filter" aria-label="Filter status"></select>
+    <select id="urut" aria-label="Urutkan">
+      <option value="jadwal">Urut: jadwal terdekat</option>
+      <option value="jadwal-jauh">Urut: jadwal terjauh</option>
+      <option value="kirim">Urut: tanggal kirim terbaru</option>
+      <option value="prioritas">Urut: prioritas</option>
+      <option value="nama">Urut: perusahaan A–Z</option>
+    </select>
   </div>
+  <div class="row grup" id="grup" role="group" aria-label="Kelompok lamaran"></div>
   <div class="row akun" id="akun" hidden>
     <button id="masuk">Masuk dengan Google</button>
     <span class="muted" id="sinkron" role="status"></span>
@@ -276,6 +288,24 @@ function sisaHari(tgl) {
 }
 const tglID = t => new Date(t + 'T00:00').toLocaleDateString('id-ID', {day:'numeric', month:'short', year:'numeric'});
 
+const GRUP = [
+  ['semua', 'Semua', () => true],
+  ['aktif', 'Aktif', x => !SELESAI.includes(x.status)],
+  ['belum', 'Belum dilamar', x => x.status === 'Belum Dilamar'],
+  ['proses', 'Sedang dilamar', x => !SELESAI.includes(x.status) && x.status !== 'Belum Dilamar'],
+  ['dekat', 'Jadwal dekat', x => !SELESAI.includes(x.status) && x.followup && sisaHari(x.followup) <= 3],
+  ['selesai', 'Selesai', x => SELESAI.includes(x.status)]
+];
+let grupAktif = 'semua';
+const PRIO = {Tinggi:0, Sedang:1, Rendah:2};
+const URUTAN = {
+  jadwal: (a, b) => (a.followup || '9999').localeCompare(b.followup || '9999'),
+  'jadwal-jauh': (a, b) => (b.followup || '0000').localeCompare(a.followup || '0000'),
+  kirim: (a, b) => (b.tglKirim || '').localeCompare(a.tglKirim || ''),
+  prioritas: (a, b) => (PRIO[a.prioritas] ?? 3) - (PRIO[b.prioritas] ?? 3) || (a.followup || '9999').localeCompare(b.followup || '9999'),
+  nama: (a, b) => a.perusahaan.localeCompare(b.perusahaan, 'id')
+};
+
 const faseStatus = st => st === 'Diterima' ? 'diterima' : st === 'Ditolak' || st === 'Ditarik / Batal' ? 'berhenti' : st === 'Belum Dilamar' ? 'belum' : 'proses';
 
 function render() {
@@ -291,11 +321,22 @@ function render() {
     stats.append(s);
   }
 
-  // Urutan: aktif dulu, lalu jadwal terdekat
-  const urut = x => (aktif(x) ? '0' : '1') + (x.followup || '9999');
+  // Kelompok cepat dengan jumlahnya
+  const gb = $('grup');
+  gb.replaceChildren();
+  for (const [id, label, uji] of GRUP) {
+    const b = el('button', label); b.type = 'button'; b.setAttribute('aria-pressed', id === grupAktif);
+    b.append(el('span', String(data.filter(uji).length), 'n'));
+    b.onclick = () => { grupAktif = id; render(); };
+    gb.append(b);
+  }
+
+  // Aktif dulu, selesai di bawah, kecuali melihat kelompok tertentu; lalu urutan pilihan
+  const ujiGrup = GRUP.find(g => g[0] === grupAktif)[2];
+  const cmp = URUTAN[$('urut').value];
   const list = data
-    .filter(x => (!f || x.status === f) && `${x.perusahaan} ${x.posisi}`.toLowerCase().includes(q))
-    .sort((a,b) => urut(a).localeCompare(urut(b)));
+    .filter(x => ujiGrup(x) && (!f || x.status === f) && `${x.perusahaan} ${x.posisi}`.toLowerCase().includes(q))
+    .sort((a, b) => (aktif(b) - aktif(a)) || cmp(a, b));
 
   const box = $('daftar');
   box.replaceChildren();
@@ -411,6 +452,7 @@ $('form').onsubmit = () => {
 };
 $('cari').oninput = render;
 $('filter').onchange = render;
+$('urut').onchange = render;
 $('ekspor').onclick = () => unduh('cadangan-lamaran.json', JSON.stringify(data, null, 2), 'application/json');
 $('impor').onclick = () => $('file').click();
 $('file').onchange = async e => {
